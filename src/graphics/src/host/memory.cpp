@@ -185,6 +185,13 @@ std::uint64_t CardMemory::in_use() const
     return used;
 }
 
+std::uint64_t CardMemory::contiguous(std::uint64_t address) const
+{
+    const Locator locator = g_locator.load(std::memory_order_acquire);
+    Located where;
+    return address != 0 && locator != nullptr && locator(address, where) && where.openable ? where.run : 0;
+}
+
 bool CardMemory::view(std::uint64_t address, std::uint64_t size, Place& out, bool writable, std::uint64_t multiple)
 {
     if (address == 0 || size == 0) {
@@ -282,6 +289,11 @@ bool CardMemory::view(std::uint64_t address, std::uint64_t size, Place& out, boo
     }
     ++views_copied_;
     bytes_copied_ += size;
+    if (size > large_copy) {
+        ++large_copies_;
+        large_copy_bytes_ += size;
+        largest_copy_ = size > largest_copy_ ? size : largest_copy_;
+    }
     copies_.emplace(key, out);
     return true;
 }
@@ -310,6 +322,11 @@ bool CardMemory::copy(std::uint64_t address, std::uint64_t size, Place& out, std
     ++views_copied_;
     ++copied_unaligned_;
     bytes_copied_ += size;
+    if (size > large_copy) {
+        ++large_copies_;
+        large_copy_bytes_ += size;
+        largest_copy_ = size > largest_copy_ ? size : largest_copy_;
+    }
     copies_.emplace(key, out);
     return true;
 }
@@ -349,6 +366,12 @@ std::vector<std::string> CardMemory::summary() const
         static_cast<unsigned long long>(copied_not_openable_), static_cast<unsigned long long>(views_unreadable_),
         static_cast<unsigned long long>(block_bytes_ >> 20));
     out.emplace_back(text);
+    if (large_copies_ != 0) {
+        std::snprintf(text, sizeof(text), "tarjeta, copias de paso de más de %llu MiB: %llu (%llu MiB en total, la mayor de %llu MiB)",
+            static_cast<unsigned long long>(large_copy >> 20), static_cast<unsigned long long>(large_copies_),
+            static_cast<unsigned long long>(large_copy_bytes_ >> 20), static_cast<unsigned long long>(largest_copy_ >> 20));
+        out.emplace_back(text);
+    }
     out.push_back("tarjeta, copias de paso ahorradas por estar ya hechas en el mismo envío: " + std::to_string(copies_reused_));
     out.push_back("tarjeta, memoria vista en su sitio por un búfer del lote que empieza más adelante: " +
                   std::to_string(views_shifted_));

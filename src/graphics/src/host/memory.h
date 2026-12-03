@@ -71,6 +71,13 @@ public:
     // `multiple`: la copia empieza en un múltiplo de ese número de bytes dentro de su
     // búfer (lo que pide una vista de elementos de ese tamaño).
     bool copy(std::uint64_t address, std::uint64_t size, Place& out, std::uint64_t multiple = 1);
+    // Cuántos bytes desde `address` se pueden leer en su sitio: seguidos, en orden y en
+    // un lote que se puede abrir. 0 si la dirección no está en ninguno.
+    std::uint64_t contiguous(std::uint64_t address) const;
+    // Lo que una copia pasajera mueve de una vez sin que se note. Más que esto, copiado
+    // otra vez en cada envío, deja al juego esperando a la tarjeta hasta que su vigilante
+    // lo da por colgado.
+    static constexpr std::uint64_t large_copy = std::uint64_t{64} << 20;
     // Sitio pasajero para bytes nuestros (tablas auxiliares, constantes compuestas).
     bool scratch(std::uint64_t size, Place& out, void*& mapped);
     // La tarjeta ha terminado todo lo enviado: las copias pasajeras se pueden reutilizar.
@@ -133,6 +140,9 @@ private:
     std::uint64_t copied_not_openable_ = 0; // el lote no se pudo abrir
     std::uint64_t copied_split_ = 0;        // en el lote, pero no va seguido
     std::uint64_t copied_unaligned_ = 0;    // legible en su sitio, pero mal alineada para PC
+    std::uint64_t large_copies_ = 0;        // copias de más de `large_copy` bytes
+    std::uint64_t large_copy_bytes_ = 0;
+    std::uint64_t largest_copy_ = 0;
     std::uint64_t block_bytes_ = 0;
 };
 

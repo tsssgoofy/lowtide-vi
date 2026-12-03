@@ -353,7 +353,21 @@ bool put_buffer_view(State& s, std::uint32_t index, std::uint64_t address, std::
     // Solo lo que la vista mira: desde su primer elemento y cuantos diga (lo que la
     // vista alcanza a leer manda sobre el tamaño que diga el recurso).
     const std::uint64_t first = view.Buffer.FirstElement * stride;
-    const std::uint64_t bytes = view.Buffer.NumElements != 0 ? view.Buffer.NumElements * stride : size > first ? size - first : 0;
+    std::uint64_t bytes = view.Buffer.NumElements != 0 ? view.Buffer.NumElements * stride : size > first ? size - first : 0;
+    // shortcut: una vista que nombra más de lo que va seguido en su lote (el juego
+    // reserva cientos de MiB y pone sus páginas a trozos, por copy_page_mappings) se
+    // copiaría entera en cada envío: 650 MiB por vista, 374 GiB en 90 s de carga, y el
+    // vigilante del juego lo da por colgado. Si eso pasa de `large_copy`, la vista se
+    // queda en su sitio con solo lo que va seguido; leer más allá da ceros. Lo correcto
+    // sería un recurso reservado con las mismas páginas que pone el juego.
+    if (stride != 0 && bytes > CardMemory::large_copy && bytes <= (std::uint64_t{1} << 30)) {
+        const std::uint64_t run = s.memory.contiguous(address + first);
+        if (run < bytes && run >= stride) {
+            bytes = run / stride * stride;
+            view.Buffer.NumElements = static_cast<UINT>(bytes / stride);
+            ++s.draw_notes["vistas de lectura de búfer recortadas a lo que va seguido en su lote (si no, copia de más de 64 MiB)"];
+        }
+    }
     Place place;
     const bool readable = stride != 0 && bytes != 0 && bytes <= (std::uint64_t{1} << 30) &&
                           s.memory.view(address + first, bytes, place, false, stride) && place.offset % stride == 0;
