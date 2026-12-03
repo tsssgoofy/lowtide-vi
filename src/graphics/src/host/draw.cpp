@@ -1093,11 +1093,42 @@ bool input_assembly(State& s, Binding& binding, const HostPipeline& pipeline, bo
     return true;
 }
 
+// Prepara la lista para un dibujo o un cálculo (operación, firma de raíz, montones,
+// destinos y lo que lee cada etapa) con `prepare`, que devuelve la operación o nulo.
+// Si a media preparación se envía lo grabado (al poner las vistas de una textura que
+// cambió de forma, por ejemplo), la lista vuelve vacía y los búferes de paso ya puestos
+// se pueden reutilizar: seguir llevaba a la tarjeta órdenes sin firma de raíz, y el
+// controlador fallaba leyendo cerca de nulo. Se prepara otra vez; la segunda vez la
+// textura ya tiene su forma y no se envía nada.
+template <typename Prepare>
+const HostPipeline* prepare_whole(State& s, Prepare prepare)
+{
+    const std::uint64_t draws = s.draws;
+    const std::uint64_t dispatches = s.dispatches;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        const std::uint64_t submitted = s.submissions;
+        const HostPipeline* pipeline = prepare();
+        if (pipeline == nullptr || s.submissions == submitted) {
+            return pipeline;
+        }
+        ++s.draw_notes["preparaciones repetidas: se envió lo grabado a media preparación"];
+        s.draws = draws;
+        s.dispatches = dispatches;
+    }
+    note(s, "dibujo o cálculo sin hacer: se enviaba lo grabado cada vez que se preparaba");
+    return nullptr;
+}
+
 bool do_draw(State& s, Binding& binding, const std::uint32_t* arguments, bool indexed)
 {
-    const HostPipeline* pipeline = begin_draw(s, binding, false);
-    if (pipeline == nullptr || !input_assembly(s, binding, *pipeline, indexed) ||
-        !bind_stages(s, binding, *pipeline, binding.graphics, false)) {
+    const HostPipeline* pipeline = prepare_whole(s, [&]() -> const HostPipeline* {
+        const HostPipeline* made = begin_draw(s, binding, false);
+        return made != nullptr && input_assembly(s, binding, *made, indexed) &&
+                       bind_stages(s, binding, *made, binding.graphics, false)
+                   ? made
+                   : nullptr;
+    });
+    if (pipeline == nullptr) {
         return false;
     }
     if (indexed) {
@@ -1117,8 +1148,11 @@ bool do_mesh(State& s, Binding& binding, std::uint32_t groups)
         ++s.draws;
         return note(s, s.no_mesh ? "dibujo de mallas sin hacer: apagados con LOWTIDE_NO_MESH=1" : "dibujo de mallas sin hacer: este Direct3D no los tiene");
     }
-    const HostPipeline* pipeline = begin_draw(s, binding, true);
-    if (pipeline == nullptr || !bind_stages(s, binding, *pipeline, binding.graphics, false)) {
+    const HostPipeline* pipeline = prepare_whole(s, [&]() -> const HostPipeline* {
+        const HostPipeline* made = begin_draw(s, binding, true);
+        return made != nullptr && bind_stages(s, binding, *made, binding.graphics, false) ? made : nullptr;
+    });
+    if (pipeline == nullptr) {
         return false;
     }
     s.mesh_list->DispatchMesh(groups, 1, 1);
@@ -1129,7 +1163,7 @@ bool do_mesh(State& s, Binding& binding, std::uint32_t groups)
 }
 
 // Lo común a un cálculo: la operación, los montones y lo que espera su sombreador.
-const HostPipeline* begin_compute(State& s, Binding& binding)
+const HostPipeline* begin_compute_once(State& s, Binding& binding)
 {
     ++s.dispatches;
     if (s.views == nullptr || binding.pipeline == nullptr) {
@@ -1153,13 +1187,19 @@ const HostPipeline* begin_compute(State& s, Binding& binding)
     list->SetDescriptorHeaps(2, heaps);
     list->SetPipelineState(pipeline->state.Get());
     list->SetComputeRootSignature(pipeline->root.Get());
-    if (!bind_stages(s, binding, *pipeline, binding.compute, true)) {
+    return bind_stages(s, binding, *pipeline, binding.compute, true) ? pipeline : nullptr;
+}
+
+const HostPipeline* begin_compute(State& s, Binding& binding)
+{
+    const HostPipeline* pipeline = prepare_whole(s, [&] { return begin_compute_once(s, binding); });
+    if (pipeline == nullptr) {
         return nullptr;
     }
     // Lo que escribió el cálculo anterior tiene que estar escrito antes de este.
     D3D12_RESOURCE_BARRIER written{};
     written.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-    list->ResourceBarrier(1, &written);
+    s.list->ResourceBarrier(1, &written);
     return pipeline;
 }
 
@@ -1216,15 +1256,23 @@ bool do_indirect(State& s, Binding& binding, const Op& op, std::uint32_t most)
             ++s.draws;
             return note(s, s.no_mesh ? "dibujo de mallas sin hacer: apagados con LOWTIDE_NO_MESH=1" : "dibujo de mallas sin hacer: este Direct3D no los tiene");
         }
-        const HostPipeline* pipeline = begin_draw(s, binding, true);
-        if (pipeline == nullptr || !bind_stages(s, binding, *pipeline, binding.graphics, false)) {
+        const HostPipeline* pipeline = prepare_whole(s, [&]() -> const HostPipeline* {
+            const HostPipeline* made = begin_draw(s, binding, true);
+            return made != nullptr && bind_stages(s, binding, *made, binding.graphics, false) ? made : nullptr;
+        });
+        if (pipeline == nullptr) {
             return false;
         }
         ++s.draws_done;
     } else {
-        const HostPipeline* pipeline = begin_draw(s, binding, false);
-        if (pipeline == nullptr || !input_assembly(s, binding, *pipeline, kind == draw_indexed) ||
-            !bind_stages(s, binding, *pipeline, binding.graphics, false)) {
+        const HostPipeline* pipeline = prepare_whole(s, [&]() -> const HostPipeline* {
+            const HostPipeline* made = begin_draw(s, binding, false);
+            return made != nullptr && input_assembly(s, binding, *made, kind == draw_indexed) &&
+                           bind_stages(s, binding, *made, binding.graphics, false)
+                       ? made
+                       : nullptr;
+        });
+        if (pipeline == nullptr) {
             return false;
         }
         ++s.draws_done;
