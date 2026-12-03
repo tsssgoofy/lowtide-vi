@@ -6,6 +6,7 @@
 #include "fence.h"
 
 #include <mutex>
+#include <unordered_map>
 #include <vector>
 
 namespace lt::graphics {
@@ -17,12 +18,34 @@ struct Waiter {
     HANDLE event;
 };
 
+struct Fence;
+
+// Dónde vive el valor de cada señal: el juego graba en sus listas escrituras de la
+// tarjeta en esa dirección (la que le da `card_address`), y quien espera con un evento
+// tiene que enterarse igual que con `signal`.
+std::mutex& registry_mutex()
+{
+    static std::mutex mutex;
+    return mutex;
+}
+std::unordered_map<std::uint64_t, Fence*>& registry()
+{
+    static std::unordered_map<std::uint64_t, Fence*> by_address;
+    return by_address;
+}
+
 struct Fence {
     Object object;
     std::atomic<std::uint64_t> value{0};
     std::uint32_t flags = 0;
     std::mutex mutex;
     std::vector<Waiter> waiters;
+
+    ~Fence()
+    {
+        const std::lock_guard<std::mutex> lock(registry_mutex());
+        registry().erase(reinterpret_cast<std::uint64_t>(&value));
+    }
 };
 static_assert(offsetof(Fence, value) == 0x10);
 
@@ -119,6 +142,10 @@ HRESULT WINAPI fence_create(This, std::uint64_t initial, std::uint32_t flags, co
     fence->object.table = table().data();
     fence->value.store(initial, std::memory_order_relaxed);
     fence->flags = flags;
+    if (out != nullptr) {
+        const std::lock_guard<std::mutex> lock(registry_mutex());
+        registry()[reinterpret_cast<std::uint64_t>(&fence->value)] = fence;
+    }
     return hand_out(Kind::fence, fence, asked, out);
 }
 
@@ -138,6 +165,18 @@ void fence_set(This self, std::uint64_t value)
         }
     }
     WakeByAddressAll(&fence.value);
+}
+
+bool fence_written(std::uint64_t address)
+{
+    const std::lock_guard<std::mutex> lock(registry_mutex());
+    const auto found = registry().find(address & ~std::uint64_t{7});
+    if (found == registry().end()) {
+        return false;
+    }
+    Fence* fence = found->second;
+    fence_set(reinterpret_cast<This>(fence), fence->value.load(std::memory_order_acquire));
+    return true;
 }
 
 } // namespace lt::graphics

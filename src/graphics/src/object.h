@@ -168,6 +168,7 @@ struct Counters {
     std::atomic<std::uint64_t> fence_waits_expired{0};
     std::atomic<std::uint64_t> card_writes_done{0};
     std::atomic<std::uint64_t> card_writes_skipped{0};
+    std::atomic<std::uint64_t> card_writes_to_fences{0};
     std::atomic<std::uint64_t> objects_created[static_cast<unsigned>(Kind::count)] = {};
 };
 Counters& counters();

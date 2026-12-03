@@ -170,12 +170,39 @@ void test_list(void* device)
         counted = counted || (std::string(calls.object) == "lista de órdenes" && calls.slot == 12 && calls.calls == 1);
     }
     LT_CHECK(counted);
-    // Lo que escribiría la tarjeta se escribe al momento; en memoria que no está, no.
+    // Lo que escribiría la tarjeta se escribe al enviar la lista, no al grabarla, y cada
+    // vez que se envía; en memoria que no está, no.
     std::uint64_t target = 0;
     using Write64 = void(WINAPI*)(void*, std::uint64_t, std::uint64_t, std::uint32_t, std::uint32_t);
     method<Write64>(list, 72)(list, reinterpret_cast<std::uint64_t>(&target), 77, 0, 0);
-    LT_CHECK_EQ(target, 77u);
     method<Write64>(list, 72)(list, 0x10000, 1, 0, 0);
+    LT_CHECK_EQ(target, 0u);
+    struct {
+        std::uint32_t kind, flags, engine, queue;
+    } queue_description{2, 0, 0, 0};
+    using CreateQueue = HRESULT(WINAPI*)(void*, const void*, const Guid*, void**);
+    void* queue = nullptr;
+    LT_CHECK_EQ(method<CreateQueue>(device, 48)(device, &queue_description, &any_interface, &queue), S_OK);
+    using Execute = void(WINAPI*)(void*, std::uint32_t, void* const*);
+    method<Execute>(queue, 10)(queue, 1, &list);
+    LT_CHECK_EQ(target, 77u);
+    target = 0; // el juego pone la marca a «pendiente» y vuelve a enviar la misma lista
+    method<Execute>(queue, 10)(queue, 1, &list);
+    LT_CHECK_EQ(target, 77u);
+    // Una escritura en el valor de una señal avisa a quien espera con un evento.
+    using CreateFence = HRESULT(WINAPI*)(void*, std::uint64_t, std::uint32_t, const Guid*, void**);
+    void* fence = nullptr;
+    LT_CHECK_EQ(method<CreateFence>(device, 36)(device, 0, 0, &any_interface, &fence), S_OK);
+    const HANDLE event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    LT_CHECK_EQ(method<HRESULT(WINAPI*)(void*, std::uint64_t, HANDLE)>(fence, 9)(fence, 5, event), S_OK);
+    const std::uint64_t fence_address = method<std::uint64_t(WINAPI*)(void*)>(fence, 12)(fence);
+    method<Write64>(list, 72)(list, fence_address, 5, 0, 0);
+    LT_CHECK_EQ(WaitForSingleObject(event, 0), static_cast<DWORD>(WAIT_TIMEOUT));
+    method<Execute>(queue, 10)(queue, 1, &list);
+    LT_CHECK_EQ(WaitForSingleObject(event, 0), static_cast<DWORD>(WAIT_OBJECT_0));
+    CloseHandle(event);
+    LT_CHECK_EQ(method<ULONG(WINAPI*)(void*)>(fence, 2)(fence), 0u);
+    LT_CHECK_EQ(method<ULONG(WINAPI*)(void*)>(queue, 2)(queue), 0u);
     // Memoria de la lista para subir datos, alineada como se pide.
     using Upload = void*(WINAPI*)(void*, std::uint64_t, std::uint64_t);
     void* block = method<Upload>(list, 148)(list, 100, 256);
