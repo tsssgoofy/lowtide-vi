@@ -328,13 +328,41 @@ void fill(State& s, std::uint64_t address, const ResourceDescription& descriptio
     s.draw_notes["bytes de texturas traídos a la tarjeta"] += brought;
 }
 
+// A digest of a game texture's memory, 8 bytes at a time; 0 if it cannot be read or its
+// size is unknown.
+std::uint64_t memory_digest(std::uint64_t address, std::uint64_t bytes)
+{
+    std::uint64_t hash = 0x9e3779b97f4a7c15ull;
+    __try {
+        const auto* words = reinterpret_cast<const std::uint64_t*>(address);
+        for (std::uint64_t index = 0; index < bytes / 8; ++index) {
+            hash = (hash ^ words[index]) * 0xff51afd7ed558ccdull;
+            hash ^= hash >> 29;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+    return hash;
+}
+
+std::uint64_t texture_digest(std::uint64_t address, const ResourceDescription& description)
+{
+    texture::Texture console;
+    if (address == 0 || !console_texture(description, console) || console.planes.empty()) {
+        return 0;
+    }
+    return memory_digest(address, console.planes.front().offset + console.planes.front().layout.size);
+}
+
 // La pareja de una textura del juego con su contenido ya en la tarjeta.
 Texture* texture_with_contents(State& s, This title)
 {
     Texture* texture = texture_for(s, title);
     ResourceDescription description;
     if (texture != nullptr && !texture->target && !texture->depth && !texture->filled && resource_describe(title, description)) {
-        fill(s, resource_address(title), description, *texture);
+        const std::uint64_t address = resource_address(title);
+        texture->contents = texture_digest(address, description);
+        fill(s, address, description, *texture);
     }
     return texture;
 }
@@ -1589,6 +1617,33 @@ std::vector<std::string> draw_summary(const State& s)
         out.push_back("tarjeta, " + what + ": " + std::to_string(count));
     }
     return out;
+}
+
+// A texture is brought over the first time it is read, but the game may keep writing to
+// its memory: a font's glyphs, for example, arrive later. Every `refresh_every` frames the
+// memory of each game resource texture that is not a target is digested and, if it
+// changed, brought over again. Placed textures are skipped: their key is an address, not
+// a resource, and they are already brought over each time a view of them is written.
+void refresh_textures(State& s)
+{
+    for (auto& [title, texture] : s.textures) {
+        if (texture.target || texture.depth || texture.placed || !texture.filled) {
+            continue;
+        }
+        ResourceDescription description;
+        if (!resource_describe(title, description)) {
+            continue;
+        }
+        const std::uint64_t address = resource_address(title);
+        const std::uint64_t now = texture_digest(address, description);
+        if (now == texture.contents) {
+            continue;
+        }
+        texture.contents = now;
+        fill(s, address, description, texture);
+        transition(s, texture.resource.Get(), texture.state, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+        ++s.draw_notes["textures brought over again because their memory changed"];
+    }
 }
 
 } // namespace internal

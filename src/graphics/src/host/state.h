@@ -40,12 +40,14 @@ struct Texture {
     bool placed = false; // su clave no es un recurso del juego sino una dirección de su memoria
     bool volume = false; // a 3D texture (only ones the card writes are made); depth_or_layers is its depth
     bool cleared = false;
+    std::uint64_t contents = 0; // digest of its game memory when it was last brought over
     float last_clear[4] = {};
 };
 
 constexpr std::uint32_t sample_points = 5;
 constexpr std::uint32_t sample_stride = 512; // cada muestra, en su trozo alineado del búfer de lectura
 constexpr std::uint64_t sample_every = 32;   // cada cuántos fotogramas se mira qué se presentó
+constexpr std::uint64_t refresh_every = 30;  // how many frames between checks for changed textures
 
 // Los montones de la tarjeta que hacen de espejo de los del juego. Los sombreadores
 // traducidos piden cada vista por su posición en el montón del juego, así que aquí
@@ -229,6 +231,8 @@ const HostPipeline* pipeline_for(State& s, const PipelineDescription* descriptio
 
 // draw.cpp
 bool draw_start(State& s);
+// Brings over again the game textures whose memory changed since they were brought over.
+void refresh_textures(State& s);
 void draw_stop(State& s);
 void apply(State& s, Binding& binding, const Recording& recording, const Op& op);
 std::vector<std::string> draw_summary(const State& s);

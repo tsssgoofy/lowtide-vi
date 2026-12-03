@@ -1168,6 +1168,9 @@ void present(This source, This overlay_title)
     s.pipeline_wait_left_ms = 500;
     s.pipeline_wait_screen_left_ms = 10000;
     s.last_presented = source;
+    if (s.presents % refresh_every == 0) {
+        refresh_textures(s);
+    }
     Texture* texture = texture_for(s, source);
     const DXGI_FORMAT format = texture != nullptr ? shown(texture->format) : DXGI_FORMAT_UNKNOWN;
     if (texture == nullptr || texture->samples != 1 || format == DXGI_FORMAT_UNKNOWN) {
